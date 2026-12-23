@@ -13,7 +13,7 @@ core = open(os.path.join(BASE, 'core.js'), encoding='utf-8').read()
 USERSCRIPT_HEADER = """// ==UserScript==
 // @name         厦大选课课表助手
 // @namespace    workbuddy.xmu.timetable
-// @version      1.3.2
+// @version      1.3.4
 // @description  在厦门大学选课页面一键读取当前批次课程，直接在当前标签页盖上课表；点教学班「＋ 加入」进课表（冲突先弹窗、冲突格拉长标红）
 // @author       WorkBuddy
 // @match        https://xk.xmu.edu.cn/*
@@ -62,7 +62,7 @@ bookmark_html = """<!DOCTYPE html>
 <body>
 <div class="wrap">
   <div class="hero">
-    <h1>📅 厦大选课课表 · 书签版 <span style="font-size:13px;font-weight:500;opacity:.85">v1.3.2</span></h1>
+    <h1>📅 厦大选课课表 · 书签版 <span style="font-size:13px;font-weight:500;opacity:.85">v1.3.4</span></h1>
     <p>不用装扩展：把下面这个按钮拖到浏览器书签栏。以后在选课页面点一下，课表会直接盖在当前选课标签页上（不用等新窗口、不会再有旧窗口）：左边按分类列出课程，点教学班右侧的「＋ 加入」就直接进课表，时间冲突时会先弹窗提示；顶部随时可以「关闭课表，回到选课页面」。</p>
   </div>
 
@@ -81,7 +81,7 @@ bookmark_html = """<!DOCTYPE html>
     <ol>
       <li>先正常登录厦大选课系统，打开选课页面（地址形如 <code>https://xk.xmu.edu.cn/xsxkxmu/elective/grablessons?batchId=…</code>），等课程列表加载出来。</li>
       <li>点一下书签栏里的「📅 生成厦大选课课表」。</li>
-      <li>课表会<b>直接盖在当前选课标签页上</b>（整个页面变成本工具，不用等新窗口）；顶部黑色细条显示版本号 v1.3.2，右边有「✕ 关闭课表，回到选课页面」。</li>
+      <li>课表会<b>直接盖在当前选课标签页上</b>（整个页面变成本工具，不用等新窗口）；顶部黑色细条显示版本号 v1.3.4，右边有「✕ 关闭课表，回到选课页面」。</li>
       <li>左边是<b>按类别分框的选课清单</b>，右边是空的课表。展开分类框 → 点教学班右侧的<b>「＋ 加入」</b>，课程就直接出现在课表上，不用再点其他按钮。</li>
       <li>如果要加的课和课表里已有课程时间冲突，会先<b>弹窗列出冲突的课程</b>，点「仍然加入」才会加进去。</li>
       <li>冲突时那一格会自动<b>拉长</b>放下所有卡片，并把<b>格子外框标红</b>提示冲突；点「✓ 已加入」或卡片右上角 × 可移出课表。</li>

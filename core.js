@@ -6,7 +6,7 @@
  * ============================================================ */
 (function () {
   'use strict';
-  var TOOL_VERSION = '1.3.2';
+  var TOOL_VERSION = '1.3.4';
   // 同版本重复执行（比如连续点两次书签）直接复用已注入的工具；版本更新后则覆盖旧代码
   if (window.__XK_TIMETABLE_TOOL__ && window.__XK_TIMETABLE_TOOL__.version === TOOL_VERSION) return;
   window.__XK_TIMETABLE_READY__ = true;

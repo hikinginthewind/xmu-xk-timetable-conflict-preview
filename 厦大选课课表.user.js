@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         厦大选课课表助手
 // @namespace    workbuddy.xmu.timetable
-// @version      1.3.2
+// @version      1.3.4
 // @description  在厦门大学选课页面一键读取当前批次课程，直接在当前标签页盖上课表；点教学班「＋ 加入」进课表（冲突先弹窗、冲突格拉长标红）
 // @author       WorkBuddy
 // @match        https://xk.xmu.edu.cn/*
@@ -18,7 +18,7 @@
  * ============================================================ */
 (function () {
   'use strict';
-  var TOOL_VERSION = '1.3.2';
+  var TOOL_VERSION = '1.3.4';
   // 同版本重复执行（比如连续点两次书签）直接复用已注入的工具；版本更新后则覆盖旧代码
   if (window.__XK_TIMETABLE_TOOL__ && window.__XK_TIMETABLE_TOOL__.version === TOOL_VERSION) return;
   window.__XK_TIMETABLE_READY__ = true;
