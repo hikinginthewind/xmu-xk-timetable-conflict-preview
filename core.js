@@ -6,7 +6,7 @@
  * ============================================================ */
 (function () {
   'use strict';
-  var TOOL_VERSION = '1.3.1';
+  var TOOL_VERSION = '1.3.2';
   // 同版本重复执行（比如连续点两次书签）直接复用已注入的工具；版本更新后则覆盖旧代码
   if (window.__XK_TIMETABLE_TOOL__ && window.__XK_TIMETABLE_TOOL__.version === TOOL_VERSION) return;
   window.__XK_TIMETABLE_READY__ = true;
@@ -1008,6 +1008,7 @@ button.ghost:disabled{opacity:.45; cursor:not-allowed;}
 .cat-box.open .cat-body{display:flex;}
 .course-item{border:1px solid #eef2f7; border-radius:10px; padding:7px 8px; background:#fff;}
 .course-item .ci-name{font-weight:700; font-size:12.5px; line-height:1.45; overflow-wrap:anywhere;}
+.course-item .ci-name .ci-picked{display:inline-block; margin-left:5px; vertical-align:1px; background:#dcfce7; color:#166534; border:1px solid #86efac; font-size:10.5px; font-weight:700; line-height:1.55; border-radius:999px; padding:0 7px; white-space:nowrap;}
 .course-item .ci-sub{font-size:11px; color:var(--sub); margin:1px 0 4px;}
 .cls-row{display:flex; align-items:center; gap:8px; padding:6px 7px; border-radius:9px; cursor:pointer; border:1px solid transparent; transition:.12s;}
 .cls-row:hover{background:#f8fafc;}
@@ -1471,12 +1472,18 @@ tr:last-child td{border-bottom:none;}
         visibleCourses++;
 
         var rows = '';
+        var addedNos = [];
+        var addedDescs = [];
         course.classes.forEach(function(cl, ci){
           var key = course.id + '::' + ci;
           var isAdded = state.added.has(key);
           var inConf = isAdded && conf.keys.has(key);
           var willConf = !isAdded && conflictsFor(key).length > 0;
-          if (isAdded) addedCount++;
+          if (isAdded) {
+            addedCount++;
+            addedNos.push(cl.no);
+            addedDescs.push('[' + cl.no + '] ' + cl.teacher);
+          }
 
           var flags = '';
           if (isAdded) flags += '<span class="cr-flag added">已在课表</span>';
@@ -1506,8 +1513,14 @@ tr:last-child td{border-bottom:none;}
         });
 
         var sub = [course.code, course.credit ? course.credit + ' 学分' : '', course.cat, course.nature].filter(Boolean).join(' · ') || '—';
+        var pickedBadge = '';
+        if (addedNos.length === 1) {
+          pickedBadge = '<span class="ci-picked" title="这门课已加入课表：' + esc(addedDescs[0]) + '">✓ 已选 [' + esc(addedNos[0]) + ']</span>';
+        } else if (addedNos.length > 1) {
+          pickedBadge = '<span class="ci-picked" title="这门课已加入课表的 ' + addedNos.length + ' 个教学班：' + esc(addedDescs.join('；')) + '">✓ 已选 ' + addedNos.length + ' 个班</span>';
+        }
         coursesHtml += '<div class="course-item">' +
-          '<div class="ci-name">' + esc(course.name) + '</div>' +
+          '<div class="ci-name">' + esc(course.name) + pickedBadge + '</div>' +
           '<div class="ci-sub">' + esc(sub) + '</div>' + rows + '</div>';
       });
 
