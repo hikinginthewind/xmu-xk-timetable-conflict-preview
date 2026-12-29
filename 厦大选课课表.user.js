@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         厦大选课课表助手
 // @namespace    workbuddy.xmu.timetable
-// @version      1.4.0
+// @version      1.5.0
 // @description  在厦门大学选课页面一键读取当前批次课程并自动载入已选上/预选课程，直接在当前标签页盖上课表；点教学班「＋ 加入」进课表（冲突先弹窗、冲突格拉长标红）
 // @author       WorkBuddy
 // @match        https://xk.xmu.edu.cn/*
@@ -18,7 +18,7 @@
  * ============================================================ */
 (function () {
   'use strict';
-  var TOOL_VERSION = '1.4.0';
+  var TOOL_VERSION = '1.5.0';
   // 同版本重复执行（比如连续点两次书签）直接复用已注入的工具；版本更新后则覆盖旧代码
   if (window.__XK_TIMETABLE_TOOL__ && window.__XK_TIMETABLE_TOOL__.version === TOOL_VERSION) return;
   window.__XK_TIMETABLE_READY__ = true;
@@ -1287,7 +1287,10 @@ button.ghost:disabled{opacity:.45; cursor:not-allowed;}
 .cat-head .nm{font-weight:700;}
 .cat-head .cnt{color:var(--sub); font-size:11.5px; font-weight:400;}
 .cat-head .inbadge{margin-left:auto; background:#dbeafe; color:#1e40af; font-size:11px; font-weight:700; border-radius:999px; padding:1px 8px; white-space:nowrap;}
+.cat-head .sortnote{margin-left:auto; font-size:10.5px; font-weight:700; color:#166534; background:#f0fdf4; border:1px solid #bbf7d0; border-radius:999px; padding:1px 7px; white-space:nowrap;}
+.cat-head .sortnote + .inbadge{margin-left:4px;}
 .cat-head .arrow{color:#94a3b8; font-size:10px; margin-left:2px; transition:.15s; flex:none;}
+.cat-head .sortnote + .arrow{margin-left:auto;}
 .cat-head .inbadge + .arrow{margin-left:4px;}
 .cat-box.open .cat-head .arrow{transform:rotate(90deg);}
 .cat-body{display:none; padding:8px; flex-direction:column; gap:8px; border-top:1px solid var(--line);}
@@ -1314,6 +1317,12 @@ button.ghost:disabled{opacity:.45; cursor:not-allowed;}
 .cr-flag.added{background:#dcfce7; color:#166534;}
 .cr-flag.conf{background:#fee2e2; color:#b91c1c;}
 .cr-flag.src{background:#e0e7ff; color:#3730a3;}
+.cr-flag.ok{background:#dcfce7; color:#166534;}
+.sort-sep{font-size:11px; font-weight:700; border-radius:7px; padding:3px 8px; line-height:1.65;}
+.sort-sep.ok{background:#f0fdf4; color:#166534; border:1px solid #bbf7d0;}
+.sort-sep.bad{background:#fef2f2; color:#b91c1c; border:1px solid #fecaca;}
+.course-item.blocked{background:#fafafa;}
+.course-item.blocked .ci-name{color:#6b7280;}
 .mine-hint{line-height:1.4;}
 .mine-hint b{color:#1e3a8a;}
 .cr-times{font-size:11px; color:#475569; line-height:1.75; margin-top:2px; overflow-wrap:anywhere;}
@@ -1773,19 +1782,45 @@ tr:last-child td{border-bottom:none;}
       var pair = tabColor[t.type].split('|');
       var open = kw ? true : !state.collapsed[t.type];
       var addedCount = 0, visibleCourses = 0, coursesHtml = '';
+      // 体育课 / 校选课：按「与当前课表时间不冲突优先」排序
+      var isSortTab = /^(TYKC|XGKC)$/i.test(t.type) || /体育|校选/.test(t.name || '');
+      var doSort = isSortTab && state.added.size > 0;
 
+      var items = [];
       t.courses.forEach(function(course){
         var baseText = (course.name + ' ' + course.code + ' ' + (course.cat || '') + ' ' + (course.nature || '')).toLowerCase();
         var clsText = course.classes.map(function(cl){ return (cl.no + ' ' + cl.teacher).toLowerCase(); }).join(' ');
         var courseMatch = !kw || baseText.indexOf(kw) >= 0;
         var anyClsMatch = !kw || clsText.indexOf(kw) >= 0;
         if (kw && !courseMatch && !anyClsMatch) return;
-        visibleCourses++;
+        var freeList = course.classes.map(function(cl, ci){
+          var kk = course.id + '::' + ci;
+          return state.added.has(kk) || conflictsFor(kk).length === 0;
+        });
+        items.push({ course: course, freeList: freeList, free: freeList.indexOf(true) >= 0 });
+      });
 
+      var okItems = [], badItems = [];
+      if (doSort) {
+        items.forEach(function(it){ (it.free ? okItems : badItems).push(it); });
+        items = okItems.concat(badItems);
+      }
+
+      function itemHtml(it, blockedBlock){
+        var course = it.course;
+        visibleCourses++;
         var rows = '';
         var addedNos = [];
         var addedDescs = [];
-        course.classes.forEach(function(cl, ci){
+        var idxOrder = course.classes.map(function(cl, ci){ return ci; });
+        if (doSort) {
+          idxOrder.sort(function(a, b){
+            var fa = it.freeList[a] ? 0 : 1, fb = it.freeList[b] ? 0 : 1;
+            return fa - fb || a - b;
+          });
+        }
+        idxOrder.forEach(function(ci){
+          var cl = course.classes[ci];
           var key = course.id + '::' + ci;
           var isAdded = state.added.has(key);
           var inConf = isAdded && conf.keys.has(key);
@@ -1802,6 +1837,7 @@ tr:last-child td{border-bottom:none;}
           if (isAdded) flags += '<span class="cr-flag added">已在课表</span>';
           if (inConf) flags += '<span class="cr-flag conf" title="与课表中其他课程时间冲突">⚠ 冲突</span>';
           if (willConf) flags += '<span class="cr-flag conf" title="加入后会与课表中已有课程时间冲突">加入会冲突</span>';
+          else if (doSort && !isAdded) flags += '<span class="cr-flag ok" title="这个教学班与当前课表没有时间冲突">✓ 不冲突</span>';
 
           var times = cl.sessions.map(function(s){
             return '<span class="sess">' + DAY_SHORT[s.day-1] + ' 第' + s.s + '-' + s.e + '节<i>' + esc(s.wk) + '</i></span>';
@@ -1832,19 +1868,34 @@ tr:last-child td{border-bottom:none;}
         } else if (addedNos.length > 1) {
           pickedBadge = '<span class="ci-picked" title="这门课已加入课表的 ' + addedNos.length + ' 个教学班：' + esc(addedDescs.join('；')) + '">✓ 已选 ' + addedNos.length + ' 个班</span>';
         }
-        coursesHtml += '<div class="course-item">' +
+        return '<div class="course-item' + (blockedBlock ? ' blocked' : '') + '">' +
           '<div class="ci-name">' + esc(course.name) + pickedBadge + '</div>' +
           '<div class="ci-sub">' + esc(sub) + '</div>' + rows + '</div>';
-      });
+      }
+
+      if (doSort && items.length) {
+        if (okItems.length) {
+          var okTip = badItems.length ? '✓ 与当前课表时间不冲突 · ' + okItems.length + ' 门（已排在最上面）' : '✓ 全部与当前课表时间不冲突 · ' + okItems.length + ' 门';
+          coursesHtml += '<div class="sort-sep ok">' + okTip + '</div>';
+          okItems.forEach(function(it){ coursesHtml += itemHtml(it, false); });
+        }
+        if (badItems.length) {
+          coursesHtml += '<div class="sort-sep bad">⚠ 与当前课表时间冲突 · ' + badItems.length + ' 门</div>';
+          badItems.forEach(function(it){ coursesHtml += itemHtml(it, true); });
+        }
+      } else {
+        items.forEach(function(it){ coursesHtml += itemHtml(it, false); });
+      }
 
       if (kw && !visibleCourses) return;
 
       var badge = addedCount ? '<span class="inbadge">已加 ' + addedCount + '</span>' : '';
+      var sortNote = isSortTab ? '<span class="sortnote" title="这个分类按「与当前课表时间不冲突优先」排序：不冲突的课程排在最上面，同一门课里不冲突的教学班也排在前面；加入或移出课程后会自动重新排序">不冲突优先</span>' : '';
       html += '<div class="cat-box' + (open ? ' open' : '') + '" data-tab="' + esc(t.type) + '">' +
         '<div class="cat-head">' +
           '<span class="dot" style="background:' + pair[0] + ';border:1px solid ' + pair[1] + '"></span>' +
           '<span class="nm">' + esc(t.name) + '</span>' +
-          '<span class="cnt">' + t.courses.length + ' 门</span>' + badge +
+          '<span class="cnt">' + t.courses.length + ' 门</span>' + sortNote + badge +
           '<span class="arrow">▶</span>' +
         '</div>' +
         '<div class="cat-body">' + (coursesHtml || '<div class="picker-empty">没有匹配的课程</div>') + '</div>' +
