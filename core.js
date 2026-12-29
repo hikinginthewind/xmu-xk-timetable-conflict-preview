@@ -6,7 +6,7 @@
  * ============================================================ */
 (function () {
   'use strict';
-  var TOOL_VERSION = '1.3.4';
+  var TOOL_VERSION = '1.4.0';
   // 同版本重复执行（比如连续点两次书签）直接复用已注入的工具；版本更新后则覆盖旧代码
   if (window.__XK_TIMETABLE_TOOL__ && window.__XK_TIMETABLE_TOOL__.version === TOOL_VERSION) return;
   window.__XK_TIMETABLE_READY__ = true;
@@ -260,6 +260,224 @@
     return v;
   }
 
+  /* ================= 已选上 / 预选课程：teachingPlace 文本解析 ================= */
+
+  // "1-15周(单)" / "1周,5周,9周,14-15周" / "2-4周,6-8周,10-13周" / "9-15周(单)" → 周次位图（如 '101010…'）
+  function bitFromWeeksText(txt) {
+    if (!txt) return '';
+    var have = {};
+    var max = 0;
+    var re = /(\d+)\s*(?:-\s*(\d+))?\s*周(?:\s*[（(]\s*([单双])\s*[)）])?/g;
+    var m;
+    while ((m = re.exec(String(txt)))) {
+      var a = parseInt(m[1], 10);
+      var b = m[2] ? parseInt(m[2], 10) : a;
+      var parity = m[3] || '';
+      if (!(a >= 1) || !(b >= a)) continue;
+      if (b > 30) b = 30;
+      for (var w = a; w <= b; w++) {
+        if (parity === '单' && w % 2 === 0) continue;
+        if (parity === '双' && w % 2 === 1) continue;
+        have[w] = 1;
+        if (w > max) max = w;
+      }
+    }
+    if (!max) return '';
+    var out = [];
+    for (var i = 1; i <= max; i++) out.push(have[i] ? '1' : '0');
+    return out.join('');
+  }
+
+  // 解析已选中课程接口返回的 teachingPlace 文本，例如：
+  // "1-15周 星期二 第1节-第2节 西部片区2号楼108,2-14周(双) 星期四 第5节-第6节 西部片区4号楼208,1周,5周,9周,14-15周 星期五 第7节-第8节"
+  function parseTeachingPlace(text) {
+    var out = [];
+    if (!text) return out;
+    var dayMap = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '日': 7, '天': 7 };
+    var re = /((?:\d+\s*(?:-\s*\d+)?\s*周(?:\s*[（(]\s*[单双]\s*[)）])?\s*[,，]?\s*)+)\s*(?:星期|周)\s*([一二三四五六日天])\s*第?\s*(\d+)\s*节?\s*[-—–~至]\s*第?\s*(\d+)\s*节?\s*([^,，]*)/g;
+    var m;
+    while ((m = re.exec(String(text)))) {
+      var day = dayMap[m[2]];
+      var ks = parseInt(m[3], 10);
+      var js = parseInt(m[4], 10);
+      if (!(day >= 1 && day <= 7) || !(ks >= 1)) continue;
+      if (!(js >= ks)) js = ks;
+      out.push({
+        day: day, s: ks, e: js,
+        bit: bitFromWeeksText(m[1]),
+        place: String(m[5] || '').replace(/^[\s,，]+|[\s,，]+$/g, '')
+      });
+    }
+    return out;
+  }
+
+  // 把原始时段（含周次位图）合并成最终显示的 sessions：同星期同节次的多条记录合并（单周+双周→每周）
+  function sessionsFromRaw(rawSessions, defaultWeeksText) {
+    // 接口偶尔返回“占位”时段：周次位图全为 0 或没有周次（这些时段实际上不上课）
+    // 只要该教学班有有效周次的时段，就把这类无效时段过滤掉，避免多出不存在的课
+    var anyValidWeek = rawSessions.some(function (x) { return x.bit.indexOf('1') >= 0; });
+    if (anyValidWeek) rawSessions = rawSessions.filter(function (x) { return x.bit.indexOf('1') >= 0; });
+
+    // 同一星期、同一节次的多条记录合并成一条（相同记录去重；单周 + 双周 → 每周）
+    var mergedSessions = [];
+    rawSessions.forEach(function (x) {
+      var hit = null;
+      for (var mi = 0; mi < mergedSessions.length; mi++) {
+        if (mergedSessions[mi].day === x.day && mergedSessions[mi].s === x.s && mergedSessions[mi].e === x.e) { hit = mergedSessions[mi]; break; }
+      }
+      if (!hit) {
+        mergedSessions.push({ day: x.day, s: x.s, e: x.e, bits: x.bit ? [x.bit] : [], ztexts: x.ztext ? [x.ztext] : [], places: x.place ? [x.place] : [] });
+      } else {
+        if (x.bit && hit.bits.indexOf(x.bit) < 0) hit.bits.push(x.bit);
+        if (x.ztext && hit.ztexts.indexOf(x.ztext) < 0) hit.ztexts.push(x.ztext);
+        if (x.place && hit.places.indexOf(x.place) < 0) hit.places.push(x.place);
+      }
+    });
+
+    var sessions = [];
+    mergedSessions.forEach(function (g) {
+      var bit = '';
+      if (g.bits.length) {
+        var maxLen = 0;
+        g.bits.forEach(function (b) { if (b.length > maxLen) maxLen = b.length; });
+        var arr = [];
+        for (var bi = 0; bi < maxLen; bi++) {
+          var on = false;
+          g.bits.forEach(function (b) {
+            var idx2 = b.length - maxLen + bi; // 右对齐
+            if (idx2 >= 0 && b.charAt(idx2) === '1') on = true;
+          });
+          arr.push(on ? '1' : '0');
+        }
+        bit = arr.join('');
+      }
+      var computed = weeksFromBit(bit);
+      var zt = g.ztexts.length === 1 ? g.ztexts[0] : (g.ztexts.length > 1 ? g.ztexts.join(' / ') : '');
+      var wtxt = computed.text || zt || defaultWeeksText || '周次以系统为准';
+      var wtag = computed.tag || tagFromText(zt) || tagFromText(wtxt) || '每周';
+      sessions.push({
+        day: g.day, s: g.s, e: g.e,
+        weeksText: wtxt, wk: wtag, bit: bit,
+        place: g.places.join(' / ')
+      });
+    });
+    return sessions;
+  }
+
+  function sessionsFromPlaceText(text) {
+    var raw = [];
+    parseTeachingPlace(text).forEach(function (p) {
+      raw.push({ day: p.day, s: p.s, e: p.e, bit: p.bit, ztext: '', place: p.place });
+    });
+    return raw.length ? sessionsFromRaw(raw, '') : [];
+  }
+
+  // 已选上/预选的接口数据里，时段可能放在 teachingPlace（带地点）、YPSJDD、teachingPlaceHide（不带地点）文本里
+  function sessionsFromMineObj(tc, row) {
+    var tries = [];
+    [tc, row].forEach(function (o) {
+      if (!o || typeof o !== 'object') return;
+      ['teachingPlace', 'YPSJDD', 'teachingPlaceHide'].forEach(function (k) {
+        var v = o[k];
+        if (typeof v === 'string' && v.trim() && tries.indexOf(v) < 0) tries.push(v);
+      });
+    });
+    for (var i = 0; i < tries.length; i++) {
+      var sess = sessionsFromPlaceText(tries[i]);
+      if (sess.length) return sess;
+    }
+    return [];
+  }
+
+  // 兜底：如果接口带了结构化的 SKSJ 时段（没给 teachingPlace 文本），复用工整的课程解析
+  function sessionsFromSchedule(tc, row, vue) {
+    try {
+      var fake = {};
+      Object.keys(row || {}).forEach(function (k) { fake[k] = row[k]; });
+      fake.tcList = [tc || row];
+      var cs = normalizeCourses([fake], { type: 'MINE', name: 'MINE' }, vue);
+      if (cs.length && cs[0].classes.length) return cs[0].classes[0].sessions;
+    } catch (e) {}
+    return [];
+  }
+
+  // 把「已选上 / 预选 / 预选校选」接口返回的一行，统一成若干条教学班记录
+  function flattenMineRow(row, source, vue) {
+    var out = [];
+    if (!row || typeof row !== 'object') return out;
+    var courseName = pickVal(row, ['KCM', 'KCNAME', 'KCMC', 'courseName']) || '';
+    var courseCode = pickVal(row, ['KCH', 'KCDM', 'courseCode']) || '';
+    var credit = pickVal(row, ['XF', 'credit']);
+    var catRaw = pickVal(row, ['KCLBMC', 'KCLYMC']);
+    var catCode = pickVal(row, ['KCLB', 'KCLY']);
+    var cat = catRaw !== undefined ? String(catRaw) : (catCode !== undefined ? dictName(vue, ['KCLB', 'KCLY'], catCode) : '');
+    var natureRaw = pickVal(row, ['KCXZMC']);
+    var natureCode = pickVal(row, ['KCXZ']);
+    var nature = natureRaw !== undefined ? String(natureRaw) : (natureCode !== undefined ? dictName(vue, ['KCXZ'], natureCode) : '');
+    var dept = pickVal(row, ['KKDWMC', 'KKDW', 'KCDW']);
+
+    function pushRec(o, tc, isCourseRow) {
+      var name = String(pickVal(o, ['KCM']) || courseName || '未命名课程').trim();
+      var code = String(pickVal(o, ['KCH']) || courseCode || '');
+      var no = String(pickVal(o, ['KXH', 'JXBH']) || '') || '—';
+      var jxbId = o.JXBID || o.jxbId || '';
+      var sessions = sessionsFromMineObj(tc, isCourseRow ? row : o);
+      if (!sessions.length) sessions = sessionsFromSchedule(tc, isCourseRow ? row : o, vue);
+      out.push({
+        source: source, name: name, code: code, credit: credit,
+        cat: cat, nature: nature, dept: dept !== undefined ? String(dept) : '',
+        no: no, teacher: teacherOf(tc), jxbId: jxbId,
+        cap: numOrNull(pickVal(tc, ['KRL', 'KCRL', 'classCapacity'])),
+        v1: numOrNull(pickVal(tc, ['DYZYRS', 'numberOfFirstVolunteer'])) || 0,
+        sessions: sessions
+      });
+    }
+
+    var tcs = row.tcList || row.jxbList || row.JXBList;
+    if (Array.isArray(tcs) && tcs.length) {
+      tcs.forEach(function (tc) {
+        if (!tc || typeof tc !== 'object') return;
+        if (source === 'volunteered' || source === 'xgxk') {
+          var sf = tc.SFYX !== undefined && tc.SFYX !== null && tc.SFYX !== '' ? String(tc.SFYX) : '1';
+          if (sf === '0') return; // 没有投志愿的教学班不算
+        }
+        pushRec(tc, tc, true);
+      });
+      return out;
+    }
+    if (row.JXBID || row.teachingPlace || row.YPSJDD || row.teachingPlaceHide || hasSchedule(row)) {
+      pushRec(row, row, false);
+    }
+    return out;
+  }
+
+  function buildMineCourses(records, tabName, source) {
+    var map = {};
+    var list = [];
+    (records || []).forEach(function (r) {
+      if (!r || !r.sessions || !r.sessions.length) return;
+      var key = r.code || r.name;
+      var c = map[key];
+      if (!c) {
+        c = {
+          id: 'MINE:' + source + ':' + key + ':0',
+          name: r.name, short: shortName(r.name), code: r.code,
+          credit: r.credit === 0 || r.credit ? String(r.credit) : '',
+          cat: r.cat || '', nature: r.nature || '', dept: r.dept || '',
+          tabType: 'MINE', tabName: tabName, mine: tabName, classes: []
+        };
+        map[key] = c;
+        list.push(c);
+      }
+      c.classes.push({
+        no: r.no || '—', teacher: r.teacher || '未安排教师', teacherShort: shortTeacher(r.teacher),
+        cap: r.cap, v1: r.v1 || 0, jxbId: r.jxbId || '',
+        mine: true, mineSource: source, sessions: r.sessions
+      });
+    });
+    return list;
+  }
+
   function normalizeCourses(rows, tab, vue) {
     var out = [];
     (rows || []).forEach(function (row, idx) {
@@ -337,53 +555,9 @@
           });
         });
 
-        // 接口偶尔返回“占位”时段：周次位图全为 0 或没有周次（这些时段实际上不上课）
-        // 只要该教学班有有效周次的时段，就把这类无效时段过滤掉，避免多出不存在的课
-        var anyValidWeek = rawSessions.some(function (x) { return x.bit.indexOf('1') >= 0; });
-        if (anyValidWeek) rawSessions = rawSessions.filter(function (x) { return x.bit.indexOf('1') >= 0; });
-
-        // 同一星期、同一节次的多条记录合并成一条（相同记录去重；单周 + 双周 → 每周）
-        var mergedSessions = [];
-        rawSessions.forEach(function (x) {
-          var hit = null;
-          for (var mi = 0; mi < mergedSessions.length; mi++) {
-            if (mergedSessions[mi].day === x.day && mergedSessions[mi].s === x.s && mergedSessions[mi].e === x.e) { hit = mergedSessions[mi]; break; }
-          }
-          if (!hit) {
-            mergedSessions.push({ day: x.day, s: x.s, e: x.e, bits: x.bit ? [x.bit] : [], ztexts: x.ztext ? [x.ztext] : [], places: x.place ? [x.place] : [] });
-          } else {
-            if (x.bit && hit.bits.indexOf(x.bit) < 0) hit.bits.push(x.bit);
-            if (x.ztext && hit.ztexts.indexOf(x.ztext) < 0) hit.ztexts.push(x.ztext);
-            if (x.place && hit.places.indexOf(x.place) < 0) hit.places.push(x.place);
-          }
-        });
-
-        mergedSessions.forEach(function (g) {
-          var bit = '';
-          if (g.bits.length) {
-            var maxLen = 0;
-            g.bits.forEach(function (b) { if (b.length > maxLen) maxLen = b.length; });
-            var arr = [];
-            for (var bi = 0; bi < maxLen; bi++) {
-              var on = false;
-              g.bits.forEach(function (b) {
-                var idx2 = b.length - maxLen + bi; // 右对齐
-                if (idx2 >= 0 && b.charAt(idx2) === '1') on = true;
-              });
-              arr.push(on ? '1' : '0');
-            }
-            bit = arr.join('');
-          }
-          var computed = weeksFromBit(bit);
-          var zt = g.ztexts.length === 1 ? g.ztexts[0] : (g.ztexts.length > 1 ? g.ztexts.join(' / ') : '');
-          var wtxt = computed.text || zt || weeksTextDefault || '周次以系统为准';
-          var wtag = computed.tag || tagFromText(zt) || tagFromText(wtxt) || '每周';
-          cls.sessions.push({
-            day: g.day, s: g.s, e: g.e,
-            weeksText: wtxt, wk: wtag, bit: bit,
-            place: g.places.join(' / ')
-          });
-        });
+        // 接口偶尔返回“占位”时段（周次位图全 0 / 没有周次）要过滤；同星期同节次的多条记录要合并
+        // 具体合并规则统一放在 sessionsFromRaw 里，已选上/预选课程的文本解析也复用同一套逻辑
+        cls.sessions = sessionsFromRaw(rawSessions, weeksTextDefault);
 
         if (cls.sessions.length) course.classes.push(cls);
       });
@@ -603,6 +777,82 @@
     return out;
   }
 
+  /* 读取当前账号「已选上 / 预选」的教学班（全是只读查询，不会替你提交选课） */
+  async function fetchList(path) {
+    var payload = await postApi(path, {});
+    var ex = extractRows(payload);
+    return ex.rows || [];
+  }
+
+  async function collectMine(tabs, errors, onProgress) {
+    if (onProgress) onProgress('正在读取「已选上 / 预选」课程…');
+    var vue = window.grablessonsVue;
+    var sources = [
+      { key: 'selected', path: '/elective/select', label: '已选上', rows: [] },
+      { key: 'volunteered', path: '/volunteer/select', label: '预选志愿', rows: [] },
+      { key: 'xgxk', path: '/volunteer/xgxk/select', label: '预选校选', rows: [] }
+    ];
+    for (var i = 0; i < sources.length; i++) {
+      try {
+        sources[i].rows = await fetchList(sources[i].path);
+      } catch (err) {
+        if (errors) errors.push('读取「' + sources[i].label + '」失败：' + (err && err.message ? err.message : String(err)));
+      }
+    }
+
+    // 当前批次课程库索引：JXBID / 课程号+教学班号 → 左侧清单里对应教学班的 key
+    var byJxb = {}, byNo = {};
+    tabs.forEach(function (t) {
+      t.courses.forEach(function (c) {
+        c.classes.forEach(function (cl, ci) {
+          var k = c.id + '::' + ci;
+          if (cl.jxbId && !byJxb[String(cl.jxbId)]) byJxb[String(cl.jxbId)] = k;
+          if (c.code && cl.no && cl.no !== '—' && !byNo[c.code + '|' + cl.no]) byNo[c.code + '|' + cl.no] = k;
+        });
+      });
+    });
+
+    var autoAdd = [];
+    var keyTags = {};
+    var mineCourses = [];
+    var summary = { selected: 0, volunteered: 0, xgxk: 0, unmatched: 0 };
+
+    sources.forEach(function (src) {
+      var unmatched = [];
+      (src.rows || []).forEach(function (row) {
+        flattenMineRow(row, src.key, vue).forEach(function (rec) {
+          var ck = '';
+          if (rec.jxbId && byJxb[String(rec.jxbId)]) ck = byJxb[String(rec.jxbId)];
+          else if (rec.code && rec.no && rec.no !== '—' && byNo[rec.code + '|' + rec.no]) ck = byNo[rec.code + '|' + rec.no];
+          if (ck) {
+            if (autoAdd.indexOf(ck) < 0) autoAdd.push(ck);
+            keyTags[ck] = src.label;
+            summary[src.key]++;
+          } else {
+            unmatched.push(rec);
+          }
+        });
+      });
+      // 当前批次课程库里没有的（比如上一批已选上的课），用 teachingPlace 文本单独建条目，照样进课表
+      var cs = buildMineCourses(unmatched, src.label, src.key);
+      cs.forEach(function (c) {
+        c.classes.forEach(function (cl, ci) {
+          var k = c.id + '::' + ci;
+          if (autoAdd.indexOf(k) < 0) autoAdd.push(k);
+          keyTags[k] = src.label;
+          summary[src.key]++;
+        });
+      });
+      summary.unmatched += unmatched.length;
+      mineCourses = mineCourses.concat(cs);
+    });
+
+    if (mineCourses.length) {
+      tabs.unshift({ type: 'MINE', name: '已选上 / 预选', courses: mineCourses, count: mineCourses.length });
+    }
+    return { autoAdd: autoAdd, keyTags: keyTags, summary: summary };
+  }
+
   async function collectAll(onProgress) {
     var vue = window.grablessonsVue;
     if (!vue) {
@@ -630,12 +880,23 @@
     if (!tabs.length) {
       throw new Error('所有课程分类都读取失败：' + errors.join('；') + '\n如果页面登录已过期，请重新登录选课系统后再试。');
     }
+
+    var mine = { autoAdd: [], keyTags: {}, summary: { selected: 0, volunteered: 0, xgxk: 0, unmatched: 0 } };
+    try {
+      mine = await collectMine(tabs, errors, onProgress);
+    } catch (errM) {
+      errors.push('读取已选上 / 预选课程失败：' + (errM && errM.message ? errM.message : String(errM)));
+    }
+
     var def = tabs.filter(function (t) { return t.type === 'TJKC'; })[0] ||
       tabs.filter(function (t) { return /本专业|计划/.test(t.name); })[0] || tabs[0];
     return {
       tabs: tabs,
       defaultType: def.type,
       errors: errors,
+      autoAdd: mine.autoAdd,
+      keyTags: mine.keyTags,
+      mineSummary: mine.summary,
       batch: getBatch(vue),
       meta: getMeta(vue),
       generatedAt: Date.now()
@@ -657,6 +918,14 @@
     if (meta.campus) metaParts.push('<span>' + esc(meta.campus) + '</span>');
     if (meta.college || meta.major) metaParts.push('<span>' + esc([meta.college, meta.major].filter(Boolean).join(' / ')) + (meta.grade ? ' · ' + esc(meta.grade) : '') + '</span>');
     metaParts.push('<span>共 <b>' + totalCourses + '</b> 门课 · <b>' + totalClasses + '</b> 个教学班</span>');
+    var ms = data.mineSummary || {};
+    if (ms.selected || ms.volunteered || ms.xgxk) {
+      var mineBits = [];
+      if (ms.selected) mineBits.push('已选上 <b>' + ms.selected + '</b>');
+      if (ms.volunteered) mineBits.push('预选志愿 <b>' + ms.volunteered + '</b>');
+      if (ms.xgxk) mineBits.push('预选校选 <b>' + ms.xgxk + '</b>');
+      metaParts.push('<span>系统里' + mineBits.join(' · ') + '（已自动载入课表）</span>');
+    }
     metaParts.push('<span>抓取时间 ' + esc(fmtDate(data.generatedAt)) + '</span>');
 
     var modeText = b.tokens && b.tokens.length ? b.tokens.map(function (t) { return '<span class="tag blue">' + esc(t) + '</span>'; }).join(' ') : '<span class="hint">以系统为准</span>';
@@ -718,6 +987,8 @@
       '      <div class="tt-head">\n' +
       '        <h2>🗓️ 我的课表 <span class="hint" id="ttCount" style="font-weight:400"></span></h2>\n' +
       '        <div class="tt-actions no-print">\n' +
+      '          <span class="hint mine-hint" id="mineHint"></span>\n' +
+      '          <button id="btnReMine" class="ghost" type="button" title="把系统里已选上 / 预选的教学班重新自动加进课表">↻ 重新载入已选 / 预选</button>\n' +
       '          <button id="btnClearTt" class="ghost" type="button">清空课表</button>\n' +
       '        </div>\n' +
       '      </div>\n' +
@@ -732,6 +1003,7 @@
       '      <div class="panel legend">\n' +
       '        <h3>怎么用这张课表</h3>\n' +
       '        <div class="hint" style="line-height:1.9">\n' +
+      '          · 打开时会<b>自动读取你在选课系统里「已选上」和「预选（志愿）」的教学班</b>，直接放进课表并打上「已选上 / 预选志愿」标记（左侧最上面的「已选上 / 预选」分类里也能看到）。不想要可以点卡片右上角 × 移出，之后点图上的「↻ 重新载入已选 / 预选」可再加回。<br>\n' +
       '          · 左侧「选课清单」按类别分框列出所有课程；展开分类，点教学班右侧的「＋ 加入」就直接加入课表，不用再二次确认。<br>\n' +
       '          · 如果这门课和课表里已有课程时间冲突（按周次判断，单双周不算冲突），会先弹窗列出冲突的课程，你点「仍然加入」才会加进去。<br>\n' +
       '          · 两门不同的课在同一时段冲突时：该格子会<b>自动拉长</b>放下所有卡片，并把<b>格子的外框标红</b>提示冲突，冲突课程卡片也会打 ⚠。<br>\n' +
@@ -753,7 +1025,7 @@
       '    </div>\n' +
       '  </div>\n' +
       '  <div class="foot">\n' +
-      '    数据实时读取自厦门大学选课系统当前登录账号、当前批次（' + esc(b.name || '') + '）；仅作选课参考，最终以选课系统为准。\n' +
+      '    数据实时读取自厦门大学选课系统当前登录账号、当前批次（' + esc(b.name || '') + '），含已选上 / 预选课程；仅作选课参考，全部为只读查询，最终以选课系统为准。\n' +
       (meta.url ? '<br>来源：' + esc(meta.url) : '') +
       '\n  </div>\n' +
       '</div>\n' +
@@ -923,6 +1195,8 @@
     collectAll: collectAll,
     buildHtml: buildHtml,
     normalizeCourses: normalizeCourses,
+    parseTeachingPlace: parseTeachingPlace,
+    bitFromWeeksText: bitFromWeeksText,
     weeksFromBit: weeksFromBit,
     extractRows: extractRows,
     run: run
@@ -1027,6 +1301,9 @@ button.ghost:disabled{opacity:.45; cursor:not-allowed;}
 .cr-flag{font-size:10.5px; font-weight:700; border-radius:4px; padding:0 5px; white-space:nowrap;}
 .cr-flag.added{background:#dcfce7; color:#166534;}
 .cr-flag.conf{background:#fee2e2; color:#b91c1c;}
+.cr-flag.src{background:#e0e7ff; color:#3730a3;}
+.mine-hint{line-height:1.4;}
+.mine-hint b{color:#1e3a8a;}
 .cr-times{font-size:11px; color:#475569; line-height:1.75; margin-top:2px; overflow-wrap:anywhere;}
 .cr-times .sess{display:inline-block; margin-right:6px; white-space:nowrap;}
 .cr-times .sess i{font-style:normal; color:#1d4ed8; margin-left:3px; font-weight:600;}
@@ -1160,26 +1437,28 @@ tr:last-child td{border-bottom:none;}
     });
   });
 
+  var AUTO_KEYS = (DATA.autoAdd || []).filter(function(k){ return !!CLS[k]; });
+  var KEY_TAGS = DATA.keyTags || {};
+
   var STORE_KEY = 'xk_timetable_v2_' + (DATA.batch && DATA.batch.batchId ? DATA.batch.batchId : 'default');
-  var state = { added: new Set(), collapsed: {} };
-  DATA.tabs.forEach(function(t){ state.collapsed[t.type] = (t.type !== DATA.defaultType); });
+  var state = { added: new Set(), removedAuto: new Set(), collapsed: {} };
+  DATA.tabs.forEach(function(t){ state.collapsed[t.type] = (t.type !== DATA.defaultType && t.type !== 'MINE'); });
 
   function loadState(){
-    var added = null;
+    var added = null, removedAuto = null;
+    function readObj(o){
+      if (!o || typeof o !== 'object') return;
+      if (!added && Array.isArray(o.added)) added = o.added;
+      if (!removedAuto && Array.isArray(o.removedAuto)) removedAuto = o.removedAuto;
+    }
     var snap = $('xkSnapshotState');
     if (snap) {
-      try {
-        var o = JSON.parse(snap.textContent || '{}');
-        if (o && Array.isArray(o.added)) added = o.added;
-      } catch(e){}
+      try { readObj(JSON.parse(snap.textContent || '{}')); } catch(e){}
     }
-    if (!added) {
+    if (!added || !removedAuto) {
       try {
         var raw = localStorage.getItem(STORE_KEY);
-        if (raw) {
-          var s = JSON.parse(raw);
-          if (s && Array.isArray(s.added)) added = s.added;
-        }
+        if (raw) readObj(JSON.parse(raw));
       } catch(e){}
     }
     if (added) {
@@ -1187,9 +1466,25 @@ tr:last-child td{border-bottom:none;}
         if (CLS[k]) state.added.add(k);
       });
     }
+    if (removedAuto) {
+      removedAuto.forEach(function(k){
+        if (CLS[k]) state.removedAuto.add(k);
+      });
+    }
+  }
+  // 把系统里「已选上 / 预选」的教学班自动加进课表（被用户手动移出的不会再加回来）
+  function applyAuto(){
+    var changed = false;
+    AUTO_KEYS.forEach(function(k){
+      if (CLS[k] && !state.added.has(k) && !state.removedAuto.has(k)) {
+        state.added.add(k);
+        changed = true;
+      }
+    });
+    if (changed) persist();
   }
   function persist(){
-    try { localStorage.setItem(STORE_KEY, JSON.stringify({ added: Array.from(state.added) })); } catch(e){}
+    try { localStorage.setItem(STORE_KEY, JSON.stringify({ added: Array.from(state.added), removedAuto: Array.from(state.removedAuto) })); } catch(e){}
   }
 
   var grid = $('grid');
@@ -1303,12 +1598,14 @@ tr:last-child td{border-bottom:none;}
       return showConflictDialog(key, cf).then(function(ok){
         if (!ok) return false;
         state.added.add(key);
+        state.removedAuto.delete(key);
         persist();
         renderAll();
         return true;
       });
     }
     state.added.add(key);
+    state.removedAuto.delete(key);
     persist();
     renderAll();
     return Promise.resolve(true);
@@ -1405,15 +1702,17 @@ tr:last-child td{border-bottom:none;}
         el.style.color = col.c;
         el.style.borderColor = col.bd;
         el.dataset.key = key;
+        var srcTag = KEY_TAGS[key] || '';
         el.innerHTML =
           '<div class="bh"><span class="nm">' + esc(course.short) + '</span>' +
           '<span class="wk-tag">' + esc(sess.wk) + '</span>' +
           '<button type="button" class="rm" title="移出我的课表">×</button></div>' +
-          '<div class="te">[' + esc(cls.no) + '] ' + esc(cls.teacherShort) + '</div>';
+          '<div class="te">[' + esc(cls.no) + '] ' + esc(cls.teacherShort) + (srcTag ? ' · ' + esc(srcTag) : '') + '</div>';
         el.title = course.name + ' [' + cls.no + '] ' + cls.teacher + '\\n' +
           sess.weeksText + ' ' + DAYS[sess.day-1] + ' 第' + sess.s + '-' + sess.e + '节' +
           (sess.place ? ' ' + sess.place : '') +
           (cls.cap != null ? '\\n课容量 ' + cls.cap : '') +
+          (srcTag ? '\\n' + srcTag + '（系统里的状态，打开时自动载入课表）' : '') +
           '\\n点右上角 × 可移出课表';
         var rm = el.querySelector('.rm');
         rm.addEventListener('click', function(ev){
@@ -1485,7 +1784,9 @@ tr:last-child td{border-bottom:none;}
             addedDescs.push('[' + cl.no + '] ' + cl.teacher);
           }
 
+          var srcTag = KEY_TAGS[key];
           var flags = '';
+          if (srcTag) flags += '<span class="cr-flag src" title="选课系统里当前的状态：' + esc(srcTag) + '（打开课表时自动载入）">✓ ' + esc(srcTag) + '</span>';
           if (isAdded) flags += '<span class="cr-flag added">已在课表</span>';
           if (inConf) flags += '<span class="cr-flag conf" title="与课表中其他课程时间冲突">⚠ 冲突</span>';
           if (willConf) flags += '<span class="cr-flag conf" title="加入后会与课表中已有课程时间冲突">加入会冲突</span>';
@@ -1571,7 +1872,8 @@ tr:last-child td{border-bottom:none;}
       });
       var col = colorOf[course.id];
       var catText = [course.cat, course.nature].filter(Boolean).join(' / ') || '—';
-      var tabTag = DATA.tabs.length > 1 ? '<div class="hint" style="margin-top:2px">' + esc(course.tabName) + '</div>' : '';
+      var srcLabel = KEY_TAGS[item.key] || '';
+      var tabTag = (DATA.tabs.length > 1 || srcLabel) ? '<div class="hint" style="margin-top:2px">' + esc(srcLabel || course.tabName) + '</div>' : '';
       html += '<tr>' +
         '<td><span class="cname" style="color:' + col.c + '">' + esc(course.name) + '</span>' + tabTag + '</td>' +
         '<td><span class="code">' + esc(course.code || '—') + '</span></td>' +
@@ -1595,16 +1897,36 @@ tr:last-child td{border-bottom:none;}
     $('detailCount').textContent = '（' + nCourses + ' 门课 · ' + list.length + ' 个教学班' + (kw && nRows ? '，筛选后 ' + nRows + ' 条' : '') + '）';
   }
 
+  function renderMineHint(){
+    var el = $('mineHint');
+    if (!el) return;
+    if (!AUTO_KEYS.length) { el.textContent = ''; return; }
+    var on = 0;
+    AUTO_KEYS.forEach(function(k){ if (state.added.has(k)) on++; });
+    el.innerHTML = '已自动载入 <b>' + on + '</b> / ' + AUTO_KEYS.length + ' 个「已选上 / 预选」教学班';
+  }
+
   function renderAll(){
     renderGrid();
     refreshPicker();
     renderDetail();
+    renderMineHint();
   }
 
   /* ---------- 操作 ---------- */
 
+  var btnReMine = $('btnReMine');
+  if (btnReMine) btnReMine.addEventListener('click', function(){
+    AUTO_KEYS.forEach(function(k){
+      if (CLS[k]) { state.removedAuto.delete(k); state.added.add(k); }
+    });
+    persist();
+    renderAll();
+  });
+
   function removeKey(key){
     state.added.delete(key);
+    if (AUTO_KEYS.indexOf(key) >= 0) state.removedAuto.add(key);
     persist();
     renderAll();
   }
@@ -1635,8 +1957,9 @@ tr:last-child td{border-bottom:none;}
   $('pickSearch').addEventListener('input', function(){ refreshPicker(); });
   $('btnClearTt').addEventListener('click', function(){
     if (!state.added.size) return;
-    if (!window.confirm('确定清空课表吗？会移除已加入的全部 ' + state.added.size + ' 个教学班。')) return;
+    if (!window.confirm('确定清空课表吗？会移除已加入的全部 ' + state.added.size + ' 个教学班（包括自动载入的已选上 / 预选课程；之后可以点「↻ 重新载入已选 / 预选」加回）。')) return;
     state.added = new Set();
+    AUTO_KEYS.forEach(function(k){ state.removedAuto.add(k); });
     persist();
     renderAll();
   });
@@ -1653,7 +1976,7 @@ tr:last-child td{border-bottom:none;}
       snap.id = 'xkSnapshotState';
       document.body.appendChild(snap);
     }
-    snap.textContent = JSON.stringify({ added: Array.from(state.added) });
+    snap.textContent = JSON.stringify({ added: Array.from(state.added), removedAuto: Array.from(state.removedAuto) });
     var html = '<!DOCTYPE html>\\n' + document.documentElement.outerHTML;
     var blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     var a = document.createElement('a');
@@ -1700,6 +2023,7 @@ tr:last-child td{border-bottom:none;}
   setInterval(tick, 1000);
 
   loadState();
+  applyAuto();
   renderAll();
 })();`;
 
